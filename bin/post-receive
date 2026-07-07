@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# post-receive — instalado em <bare-repo>/hooks/post-receive
+#
+# Deploy ATÔMICO com staging + swap:
+#   1. Lê deploy.conf (WORK_TREE, BRANCH, KEEP, BUILD_CMD, DEPLOY_CMD, ROLLBACK_MODE)
+#   2. Adquire um LOCK (mkdir atômico) para impedir deploys concorrentes.
+#   3. Faz checkout do novo commit numa área de STAGING (irmã do work-tree).
+#   4. Roda BUILD_CMD dentro do staging (compilar/instalar). Se falhar aqui,
+#      a PRODUÇÃO NÃO É TOCADA — o release é descartado. (zero-downtime na falha)
+#   5. Faz backup (tar.gz) do work-tree atual, depois faz o SWAP por rename:
+#         work-tree -> .old ; staging -> work-tree
+#      Assim a troca é praticamente instantânea.
+#   6. Roda DEPLOY_CMD no work-tree novo (restart/migração). Se falhar:
+#         - modo auto   : desfaz o swap (volta o .old) automaticamente
+#         - modo ask/manual: mantém o novo, backup fica disponível para reverter
+#   7. Grava last_deploy.status e poda backups antigos além de KEEP.
+#
+set -uo pipefail
+
+BARE_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONF="$BARE_REPO/deploy.conf"
+
+if [[ ! -f "$CONF" ]]; then
+  echo "[deploy] ERRO: deploy.conf não encontrado em $BARE_REPO" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+source "$CONF"
+
+WORK_TREE="${WORK_TREE:?WORK_TREE não definido em deploy.conf}"
+BRANCH="${BRANCH:-main}"
+KEEP="${KEEP:-10}"
+BUILD_CMD="${BUILD_CMD:-}"
+DEPLOY_CMD="${DEPLOY_CMD:-}"
+PUBLISH_DIR="${PUBLISH_DIR:-}"           # subpasta gerada pelo build a publicar (ex: publish, dist). Vazio = árvore inteira.
+ROLLBACK_MODE="${ROLLBACK_MODE:-auto}"   # auto | ask | manual
+BACKUP_DIR="$BARE_REPO/backups"
+LOG_FILE="$BARE_REPO/deploy.log"
+STATUS_FILE="$BARE_REPO/last_deploy.status"
+LOCK_DIR="$BARE_REPO/deploy.lock"
+
+mkdir -p "$BACKUP_DIR"
+
+log() {
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"
+}
+
+progress() {
+  # progress <percent> <mensagem>
+  log "[PROGRESS ${1}%] $2"
+}
+
+write_status() {
+  # write_status <ok|failed> <backup_file> <auto_rolled_back> <live_ok>
+  cat > "$STATUS_FILE" <<EOF
+TIMESTAMP=$(date '+%Y-%m-%dT%H:%M:%S')
+BRANCH=$BRANCH
+STATUS=$1
+BACKUP=$2
+ROLLBACK_MODE=$ROLLBACK_MODE
+AUTO_ROLLED_BACK=$3
+LIVE_OK=${4:-no}
+EOF
+}
+
+# ------------------------------------------------------------------ LOCK
+# mkdir é atômico: se já existir, outro deploy está rodando.
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  holder="$(cat "$LOCK_DIR/pid" 2>/dev/null || echo '?')"
+  log "Outro deploy já está em andamento (lock: $LOCK_DIR, pid $holder). Abortando."
+  echo "[deploy] Deploy concorrente bloqueado pelo lock. Tente novamente em instantes." >&2
+  exit 1
+fi
+echo "$$" > "$LOCK_DIR/pid"
+cleanup() { rm -rf "$LOCK_DIR" 2>/dev/null || true; }
+trap cleanup EXIT
+
+while read -r oldrev newrev refname; do
+  branch_pushed="${refname##*/}"
+
+  if [[ "$branch_pushed" != "$BRANCH" ]]; then
+    log "Ignorando push em '$branch_pushed' (monitorando apenas '$BRANCH')"
+    continue
+  fi
+
+  if [[ "$newrev" =~ ^0+$ ]]; then
+    log "Branch '$branch_pushed' deletada, nada a fazer."
+    continue
+  fi
+
+  progress 0 "Deploy iniciado: $branch_pushed ($oldrev -> $newrev)"
+
+  TS="$(date '+%Y%m%d-%H%M%S')"
+  BACKUP_FILE="$BACKUP_DIR/backup-$TS.tar.gz"
+  STAGING="${WORK_TREE}.staging.$TS.$$"
+  OLD_DIR="${WORK_TREE}.old.$TS.$$"
+
+  # limpa staging remanescente e prepara
+  rm -rf "$STAGING"
+  if ! mkdir -p "$STAGING"; then
+    log "ERRO: não foi possível criar diretório de staging '$STAGING'."
+    write_status "failed" "" "no" "yes"
+    exit 1
+  fi
+
+  # 1) Checkout do novo commit no STAGING (produção intacta)
+  progress 20 "Preparando release em área isolada (staging)"
+  if ! git --work-tree="$STAGING" --git-dir="$BARE_REPO" checkout -f "$branch_pushed" 2>>"$LOG_FILE"; then
+    log "ERRO: checkout para staging falhou. Produção não foi tocada."
+    rm -rf "$STAGING"
+    write_status "failed" "" "no" "yes"
+    progress 100 "Falha no checkout. Produção intacta."
+    exit 1
+  fi
+
+  # 2) BUILD_CMD dentro do staging (antes de tocar a produção)
+  if [[ -n "$BUILD_CMD" ]]; then
+    progress 40 "Build em staging: $BUILD_CMD"
+    if ! ( cd "$STAGING" && eval "$BUILD_CMD" >>"$LOG_FILE" 2>&1 ); then
+      log "ERRO: BUILD_CMD falhou no staging. Produção NÃO foi tocada."
+      rm -rf "$STAGING"
+      write_status "failed" "" "no" "yes"
+      progress 100 "Build falhou. Produção intacta (nada foi trocado)."
+      exit 1
+    fi
+  fi
+
+  # 2.5) Se PUBLISH_DIR definido, publicamos só essa subpasta gerada pelo build
+  RELEASE_SRC="$STAGING"
+  if [[ -n "$PUBLISH_DIR" ]]; then
+    RELEASE_SRC="$STAGING/$PUBLISH_DIR"
+    if [[ ! -d "$RELEASE_SRC" ]]; then
+      log "ERRO: PUBLISH_DIR '$PUBLISH_DIR' não encontrado após o build. Produção intacta."
+      rm -rf "$STAGING"
+      write_status "failed" "" "no" "yes"
+      progress 100 "PUBLISH_DIR ausente. Produção intacta."
+      exit 1
+    fi
+  fi
+
+  # 3) Backup do estado atual da produção (para histórico / rollback)
+  BACKUP_MADE=""
+  if [[ -d "$WORK_TREE" && -n "$(ls -A "$WORK_TREE" 2>/dev/null)" ]]; then
+    progress 60 "Backup do estado atual: $(basename "$BACKUP_FILE")"
+    if ! tar -czf "$BACKUP_FILE" -C "$WORK_TREE" . 2>>"$LOG_FILE"; then
+      log "ERRO: falha ao criar backup. Abortando (produção intacta)."
+      rm -f "$BACKUP_FILE"; rm -rf "$STAGING"
+      write_status "failed" "" "no" "yes"
+      exit 1
+    fi
+    BACKUP_MADE="$BACKUP_FILE"
+  else
+    progress 60 "Sem produção anterior (primeiro deploy), backup não necessário."
+  fi
+
+  # 4) SWAP atômico: work-tree <- staging
+  progress 75 "Publicando novo release (swap)"
+  if [[ -d "$WORK_TREE" ]]; then
+    if ! mv "$WORK_TREE" "$OLD_DIR"; then
+      log "ERRO: não foi possível mover a produção atual para swap. Abortando."
+      rm -rf "$STAGING"
+      write_status "failed" "$BACKUP_MADE" "no" "yes"
+      exit 1
+    fi
+  fi
+  if ! mv "$RELEASE_SRC" "$WORK_TREE"; then
+    log "ERRO CRÍTICO: swap falhou ao mover release para produção. Tentando restaurar."
+    [[ -d "$OLD_DIR" ]] && mv "$OLD_DIR" "$WORK_TREE"
+    rm -rf "$STAGING"
+    write_status "failed" "$BACKUP_MADE" "no" "yes"
+    exit 1
+  fi
+  # remove restos do staging (código-fonte) quando publicamos só uma subpasta
+  rm -rf "$STAGING"
+
+  # 5) DEPLOY_CMD (restart/migração) no work-tree novo
+  deploy_failed=0
+  if [[ -n "$DEPLOY_CMD" ]]; then
+    progress 90 "Comando pós-deploy: $DEPLOY_CMD"
+    if ! ( cd "$WORK_TREE" && eval "$DEPLOY_CMD" >>"$LOG_FILE" 2>&1 ); then
+      log "ERRO: DEPLOY_CMD falhou após o swap."
+      deploy_failed=1
+    fi
+  fi
+
+  if [[ $deploy_failed -eq 1 ]]; then
+    if [[ "$ROLLBACK_MODE" == "auto" && -d "$OLD_DIR" ]]; then
+      log "Rollback automático: desfazendo o swap (voltando release anterior)."
+      rm -rf "${WORK_TREE:?}"
+      if mv "$OLD_DIR" "$WORK_TREE"; then
+        progress 100 "Rollback automático concluído (release anterior restaurado)."
+        write_status "failed" "$BACKUP_MADE" "yes" "yes"
+      else
+        log "ERRO CRÍTICO: não foi possível restaurar o release anterior."
+        write_status "failed" "$BACKUP_MADE" "no" "no"
+      fi
+    else
+      # ask/manual: mantém o novo release; backup fica disponível para reverter
+      log "ROLLBACK_MODE='$ROLLBACK_MODE': novo release mantido; backup disponível para reverter."
+      rm -rf "$OLD_DIR"
+      write_status "failed" "$BACKUP_MADE" "no" "yes"
+    fi
+    log "==> Deploy de $branch_pushed FALHOU (pós-deploy)."
+    exit 1
+  fi
+
+  # 6) Sucesso
+  rm -rf "$OLD_DIR"
+  progress 100 "Deploy de $branch_pushed concluído com sucesso."
+  write_status "ok" "$BACKUP_MADE" "no" "yes"
+
+  # 7) Poda de backups antigos, mantendo os últimos KEEP
+  mapfile -t old_backups < <(ls -1t "$BACKUP_DIR"/backup-*.tar.gz 2>/dev/null | tail -n +$((KEEP + 1)))
+  if [[ ${#old_backups[@]} -gt 0 ]]; then
+    log "Removendo ${#old_backups[@]} backup(s) antigo(s) (mantendo os últimos $KEEP)"
+    rm -f "${old_backups[@]}"
+  fi
+
+done
+
+exit 0

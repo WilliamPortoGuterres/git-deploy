@@ -1,0 +1,7 @@
+DESCRIPTION="Blazor WebAssembly — homologação. Estáticos; rollback automático."
+BRANCH="homolog"
+KEEP="5"
+BUILD_CMD="dotnet publish -c Release -o publish"
+DEPLOY_CMD=""
+PUBLISH_DIR="publish/wwwroot"
+ROLLBACK_MODE="auto"

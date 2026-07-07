@@ -1,0 +1,19 @@
+# Perfis são específicos de cada máquina — não versionar
+profiles/*.conf
+
+# Python
+__pycache__/
+*.pyc
+
+# Build do launcher .NET
+launcher/bin/
+launcher/obj/
+launcher/out/
+*.pdb
+
+# Executável gerado (65MB) — reconstruível a partir de launcher/ (ver README).
+# Não versionar binários grandes; gera com: dotnet publish (instruções no README).
+bin/git-deploy.exe
+
+# Artefatos temporários
+*.tar.gz

@@ -1,0 +1,7 @@
+DESCRIPTION="ASP.NET Core Razor/MVC — produção. dotnet publish; publica a pasta 'publish'."
+BRANCH="main"
+KEEP="10"
+BUILD_CMD="dotnet publish -c Release -o publish"
+DEPLOY_CMD=""
+PUBLISH_DIR="publish"
+ROLLBACK_MODE="ask"

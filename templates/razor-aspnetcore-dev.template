@@ -1,0 +1,7 @@
+DESCRIPTION="ASP.NET Core Razor/MVC — desenvolvimento. dotnet publish; rollback automático."
+BRANCH="dev"
+KEEP="3"
+BUILD_CMD="dotnet publish -c Release -o publish"
+DEPLOY_CMD=""
+PUBLISH_DIR="publish"
+ROLLBACK_MODE="auto"

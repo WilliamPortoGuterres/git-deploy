@@ -1,0 +1,7 @@
+DESCRIPTION="Site estático (HTML/CSS/JS) — produção. Sem build, serve a árvore inteira."
+BRANCH="main"
+KEEP="10"
+BUILD_CMD=""
+DEPLOY_CMD=""
+PUBLISH_DIR=""
+ROLLBACK_MODE="ask"

@@ -1,0 +1,7 @@
+DESCRIPTION="ASP.NET WebForms (.aspx) — produção. Deploy xcopy direto (sem build); IIS serve a pasta."
+BRANCH="main"
+KEEP="10"
+BUILD_CMD=""
+DEPLOY_CMD=""
+PUBLISH_DIR=""
+ROLLBACK_MODE="ask"

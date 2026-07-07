@@ -1,0 +1,7 @@
+DESCRIPTION="Blazor WebAssembly — produção. Publica os estáticos (publish/wwwroot) para hospedagem."
+BRANCH="main"
+KEEP="10"
+BUILD_CMD="dotnet publish -c Release -o publish"
+DEPLOY_CMD=""
+PUBLISH_DIR="publish/wwwroot"
+ROLLBACK_MODE="ask"

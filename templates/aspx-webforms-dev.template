@@ -1,0 +1,7 @@
+DESCRIPTION="ASP.NET WebForms (.aspx) — desenvolvimento. Deploy xcopy direto; rollback automático."
+BRANCH="dev"
+KEEP="3"
+BUILD_CMD=""
+DEPLOY_CMD=""
+PUBLISH_DIR=""
+ROLLBACK_MODE="auto"

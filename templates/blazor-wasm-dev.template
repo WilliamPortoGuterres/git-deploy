@@ -1,0 +1,7 @@
+DESCRIPTION="Blazor WebAssembly — desenvolvimento. Estáticos; rollback automático."
+BRANCH="dev"
+KEEP="3"
+BUILD_CMD="dotnet publish -c Release -o publish"
+DEPLOY_CMD=""
+PUBLISH_DIR="publish/wwwroot"
+ROLLBACK_MODE="auto"

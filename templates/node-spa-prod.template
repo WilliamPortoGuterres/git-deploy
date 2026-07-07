@@ -1,0 +1,7 @@
+DESCRIPTION="SPA Node (React/Vue/Angular) — produção. npm build; publica 'dist'."
+BRANCH="main"
+KEEP="10"
+BUILD_CMD="npm ci && npm run build"
+DEPLOY_CMD=""
+PUBLISH_DIR="dist"
+ROLLBACK_MODE="ask"

@@ -1,0 +1,7 @@
+DESCRIPTION="ASP.NET WebForms (.aspx) — homologação. Deploy xcopy direto; rollback automático."
+BRANCH="homolog"
+KEEP="5"
+BUILD_CMD=""
+DEPLOY_CMD=""
+PUBLISH_DIR=""
+ROLLBACK_MODE="auto"
