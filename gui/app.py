@@ -727,6 +727,14 @@ class App(ctk.CTk):
     def _on_done(self, profile: core.Profile, status: dict):
         self.deploy_btn.configure(state="normal", text="⬆  Fazer deploy")
 
+        author = status.get("AUTHOR")
+        deployer = status.get("DEPLOYER")
+        if author or deployer:
+            commit = status.get("COMMIT", "?")
+            self._log(f"👤 commit {commit} · autor: {author or '?'} · "
+                      f"merge por: {status.get('MERGED_BY') or '?'} · "
+                      f"deploy por: {deployer or '?'}")
+
         if status.get("STATUS") == "ok":
             self.progress.set(1)
             self.progress_lbl.configure(text="100% — concluído")

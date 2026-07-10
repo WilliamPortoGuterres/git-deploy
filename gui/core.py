@@ -174,6 +174,7 @@ def setup_bare_repo(profile: Profile, log=lambda *_: None) -> None:
         log(f"Configurando repositório remoto em {host}:{path} ...")
         run(["ssh", host,
              f"mkdir -p '{path}' && (git init --bare '{path}' 2>/dev/null || true) && "
+             f"git --git-dir='{path}' config receive.advertisePushOptions true && "
              f"mkdir -p '{path}/backups' '{path}/hooks' '{profile.work_tree}'"])
         run(["scp", "-q", str(hook_post_receive), f"{host}:{path}/hooks/post-receive"])
         run(["scp", "-q", str(hook_rollback), f"{host}:{path}/hooks/rollback.sh"])
@@ -201,6 +202,8 @@ def setup_bare_repo(profile: Profile, log=lambda *_: None) -> None:
             r = run(["git", "init", "--bare", str(bare)])
             if r.returncode != 0:
                 raise RuntimeError(f"git init --bare falhou: {r.stderr}")
+        # habilita push options para o hook receber o deployer (git push -o deployer=...)
+        run(["git", "--git-dir", str(bare), "config", "receive.advertisePushOptions", "true"])
         (bare / "backups").mkdir(exist_ok=True)
         Path(profile.work_tree).mkdir(parents=True, exist_ok=True)
         hooks_dir = bare / "hooks"
@@ -346,6 +349,17 @@ def is_git_repo(path: str) -> bool:
     return bool(path) and (Path(path) / ".git").exists()
 
 
+def current_deployer(source_dir: str | None = None) -> str:
+    """Identidade de quem está disparando o deploy: preferimos o git config
+    user.name do repositório de origem; se não houver, caímos no usuário do SO."""
+    if source_dir:
+        r = run(["git", "-C", source_dir, "config", "user.name"])
+        name = r.stdout.strip()
+        if name:
+            return name
+    return os.environ.get("USERNAME") or os.environ.get("USER") or "desconhecido"
+
+
 class DeployWorker(threading.Thread):
     """Roda 'git push' em background e envia eventos pra GUI via queue."""
 
@@ -368,10 +382,12 @@ class DeployWorker(threading.Thread):
             else:
                 run(["git", "-C", self.source_dir, "remote", "add", remote_name, self.profile.bare_repo])
 
-            self.emit("log", f"Enviando para '{remote_name}' ({self.profile.bare_repo})...")
+            deployer = current_deployer(self.source_dir)
+            self.emit("log", f"Enviando para '{remote_name}' ({self.profile.bare_repo}) como '{deployer}'...")
 
             proc = subprocess.Popen(
-                ["git", "-C", self.source_dir, "push", remote_name,
+                ["git", "-C", self.source_dir, "push",
+                 "-o", f"deployer={deployer}", remote_name,
                  f"HEAD:refs/heads/{self.profile.branch}"],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, bufsize=1, encoding="utf-8", errors="replace",
