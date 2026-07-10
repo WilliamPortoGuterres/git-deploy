@@ -58,7 +58,7 @@ show_profile() {
 
 remote_setup() {
   local host="$1" path="$2" work_tree="$3"
-  ssh "$host" "mkdir -p '$path' && (git init --bare '$path' 2>/dev/null || true) && mkdir -p '$path/backups' '$path/hooks' '$work_tree'"
+  ssh "$host" "mkdir -p '$path' && (git init --bare '$path' 2>/dev/null || true) && git --git-dir='$path' config receive.advertisePushOptions true && mkdir -p '$path/backups' '$path/hooks' '$work_tree'"
   scp -q "$SCRIPT_DIR/post-receive" "$host:$path/hooks/post-receive"
   scp -q "$SCRIPT_DIR/rollback.sh" "$host:$path/hooks/rollback.sh"
   ssh "$host" "chmod +x '$path/hooks/post-receive' '$path/hooks/rollback.sh'"
@@ -70,6 +70,7 @@ local_setup() {
   if [[ ! -d "$path/refs" ]]; then
     git init --bare "$path" >/dev/null
   fi
+  git --git-dir="$path" config receive.advertisePushOptions true
   mkdir -p "$path/backups" "$work_tree"
   cp "$SCRIPT_DIR/post-receive" "$path/hooks/post-receive"
   cp "$SCRIPT_DIR/rollback.sh" "$path/hooks/rollback.sh"

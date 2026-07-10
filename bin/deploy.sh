@@ -105,10 +105,14 @@ cmd_deploy() {
     git remote add "$remote_name" "$BARE_REPO"
   fi
 
-  echo "==> Enviando para '$remote_name' ($BARE_REPO)..."
+  local deployer
+  deployer="$(git config user.name 2>/dev/null)"
+  [[ -z "$deployer" ]] && deployer="${USER:-${USERNAME:-desconhecido}}"
+
+  echo "==> Enviando para '$remote_name' ($BARE_REPO) como '$deployer'..."
   echo ""
   # A saída do hook (com [PROGRESS x%]) aparece aqui em tempo real como "remote: ..."
-  if ! git push "$remote_name" "HEAD:refs/heads/$BRANCH"; then
+  if ! git push -o "deployer=$deployer" "$remote_name" "HEAD:refs/heads/$BRANCH"; then
     echo ""
     echo "Aviso: 'git push' retornou erro de transporte (rede/permissão), não necessariamente falha do deploy." >&2
   fi
@@ -123,9 +127,13 @@ cmd_deploy() {
     exit 1
   fi
 
-  local STATUS="" BACKUP="" RB_MODE="" AUTO_ROLLED_BACK=""
+  local STATUS="" BACKUP="" RB_MODE="" AUTO_ROLLED_BACK="" AUTHOR="" MERGED_BY="" DEPLOYER="" COMMIT=""
   eval "$status_raw" 2>/dev/null
   STATUS="${STATUS:-}"; BACKUP="${BACKUP:-}"; RB_MODE="${ROLLBACK_MODE:-}"; AUTO_ROLLED_BACK="${AUTO_ROLLED_BACK:-}"
+
+  if [[ -n "$AUTHOR" || -n "$DEPLOYER" ]]; then
+    echo "   commit ${COMMIT:-?} · autor: ${AUTHOR:-?} · merge por: ${MERGED_BY:-?} · deploy por: ${DEPLOYER:-?}"
+  fi
 
   if [[ "$STATUS" == "ok" ]]; then
     echo "✔ Deploy concluído com sucesso (perfil: $profile_name)."

@@ -72,6 +72,15 @@ def to_bash_path(path: str) -> str:
     return path.replace("\\", "/")
 
 
+def current_deployer(source_dir: str | None = None) -> str:
+    """Quem está disparando o deploy: git config user.name da origem ou usuário do SO."""
+    if source_dir:
+        name = run(["git", "-C", source_dir, "config", "user.name"]).stdout.strip()
+        if name:
+            return name
+    return os.environ.get("USERNAME") or os.environ.get("USER") or "desconhecido"
+
+
 class Profile:
     def __init__(self, path: Path):
         self.path = path
@@ -263,10 +272,12 @@ class DeployWorker(threading.Thread):
             else:
                 run(["git", "-C", self.source_dir, "remote", "add", remote_name, self.profile.bare_repo])
 
-            self.emit("log", f"Enviando para '{remote_name}' ({self.profile.bare_repo})...\n")
+            deployer = current_deployer(self.source_dir)
+            self.emit("log", f"Enviando para '{remote_name}' ({self.profile.bare_repo}) como '{deployer}'...\n")
 
             proc = subprocess.Popen(
-                ["git", "-C", self.source_dir, "push", remote_name,
+                ["git", "-C", self.source_dir, "push",
+                 "-o", f"deployer={deployer}", remote_name,
                  f"HEAD:refs/heads/{self.profile.branch}"],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, bufsize=1, encoding="utf-8", errors="replace",

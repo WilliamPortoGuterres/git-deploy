@@ -12,6 +12,8 @@ Sistema de deploy via `git push` para repositórios `--bare`, com:
   manual — e sempre **atômico** (extrai em área isolada e só então troca).
 - **Lock de concorrência**: dois deploys simultâneos não se atropelam.
 - **Progresso em %** em tempo real durante o deploy.
+- **Auditoria de autoria**: cada deploy registra **quem escreveu/mergeou** o commit
+  publicado e **quem disparou o deploy**, num histórico (`deploy-history.log`).
 - **Perfis de deploy** (`create` / `edit` / `delete` / `list`) para vários
   destinos (produção, staging, etc.), local ou **remoto via SSH**.
 - **3 interfaces** sobre o mesmo núcleo: GUI moderna, CLI e `.exe`.
@@ -199,6 +201,7 @@ Durante o push, o progresso aparece em tempo real:
 
 ```
 remote: [PROGRESS 0%] Deploy iniciado: main (...)
+remote: Autor: Fulano <f@x> · merge por: Ciclano · deploy por: willian
 remote: [PROGRESS 30%] Backup concluído.
 remote: [PROGRESS 45%] Fazendo checkout...
 remote: [PROGRESS 60%] Checkout concluído. Limpando arquivos órfãos.
@@ -217,6 +220,36 @@ Se o deploy falhar e o perfil estiver em modo `ask`, o `deploy.sh` pergunta na h
 No modo `auto`, a restauração já acontece sozinha (sem perguntar). No modo
 `manual`, nada é restaurado automaticamente — fica registrado o backup
 correspondente até você decidir.
+
+## Auditoria: quem mergeou e quem fez o deploy
+
+Cada deploy registra automaticamente **duas identidades**:
+
+- **Autor / dono do merge** — extraído do próprio commit publicado na branch
+  monitorada (`AUTHOR`/`AUTHOR_EMAIL` = autor do commit; `MERGED_BY` = quem fez o
+  commit/merge de topo). Num *merge commit*, ambos apontam para quem fez o merge.
+- **Quem disparou o deploy** (`DEPLOYER`) — a pessoa que apertou "Fazer deploy" na
+  GUI ou rodou `deploy.sh`/`.exe`. É enviado no push via `git push -o deployer=…` e,
+  se indisponível, cai no `git config user.name` da origem ou no usuário do SO.
+
+Essas informações aparecem em três lugares:
+
+1. **Na hora**, no log do push e no resultado (GUI e CLI):
+   ```
+   remote: Autor: Fulano <f@x> · merge por: Ciclano · deploy por: willian
+   ```
+2. Em **`<bare>/last_deploy.status`**, nos campos `AUTHOR`, `AUTHOR_EMAIL`,
+   `MERGED_BY`, `DEPLOYER`, `COMMIT`, `COMMIT_SUBJECT`.
+3. Em **`<bare>/deploy-history.log`**, uma linha por deploy (sucesso ou falha):
+   ```
+   2026-07-10T08:07:20 | STATUS=ok | branch=main | commit=ab54e18 | author=Fulano <f@x> | merged_by=Ciclano | deployer=willian | subject=Merge PR #7
+   ```
+
+O envio do `deployer` usa *push options* do git, então os repositórios bare passam a
+ser criados/atualizados com `receive.advertisePushOptions=true` (feito
+automaticamente ao criar ou salvar um perfil). Em bares antigos ainda não
+reconfigurados, o deploy continua funcionando e o `DEPLOYER` cai no usuário do SO —
+basta salvar o perfil de novo para habilitar o push option.
 
 ### Rollback manual (quando quiser)
 
@@ -267,8 +300,9 @@ app.git/
 │   └── backup-*.tar.gz
 ├── deploy.conf              # WORK_TREE, BRANCH, KEEP, BUILD_CMD, DEPLOY_CMD, PUBLISH_DIR, ROLLBACK_MODE
 ├── deploy.lock/               # lock temporário durante um deploy (impede concorrência)
-├── last_deploy.status         # resultado do último deploy (STATUS, BACKUP, LIVE_OK…)
-└── deploy.log                  # histórico completo
+├── last_deploy.status         # resultado do último deploy (STATUS, BACKUP, LIVE_OK, AUTHOR, MERGED_BY, DEPLOYER…)
+├── deploy-history.log          # uma linha por deploy: data, status, commit, autor, quem mergeou, deployer
+└── deploy.log                  # histórico completo (saída detalhada de cada deploy)
 ```
 
 ## Testes

@@ -36,6 +36,7 @@ PUBLISH_DIR="${PUBLISH_DIR:-}"           # subpasta gerada pelo build a publicar
 ROLLBACK_MODE="${ROLLBACK_MODE:-auto}"   # auto | ask | manual
 BACKUP_DIR="$BARE_REPO/backups"
 LOG_FILE="$BARE_REPO/deploy.log"
+HISTORY_FILE="$BARE_REPO/deploy-history.log"
 STATUS_FILE="$BARE_REPO/last_deploy.status"
 LOCK_DIR="$BARE_REPO/deploy.lock"
 
@@ -60,7 +61,22 @@ BACKUP=$2
 ROLLBACK_MODE=$ROLLBACK_MODE
 AUTO_ROLLED_BACK=$3
 LIVE_OK=${4:-no}
+COMMIT=${SHORT_SHA:-}
+COMMIT_SUBJECT=${COMMIT_SUBJECT:-}
+AUTHOR=${AUTHOR_NAME:-}
+AUTHOR_EMAIL=${AUTHOR_EMAIL:-}
+MERGED_BY=${COMMITTER_NAME:-}
+DEPLOYER=${DEPLOYER:-}
 EOF
+  append_history "$1"
+}
+
+append_history() {
+  # append_history <ok|failed> — uma linha por deploy no histórico de auditoria.
+  echo "$(date '+%Y-%m-%dT%H:%M:%S') | STATUS=$1 | branch=$BRANCH" \
+       "| commit=${SHORT_SHA:-?} | author=${AUTHOR_NAME:-?} <${AUTHOR_EMAIL:-?}>" \
+       "| merged_by=${COMMITTER_NAME:-?} | deployer=${DEPLOYER:-?}" \
+       "| subject=${COMMIT_SUBJECT:-}" >> "$HISTORY_FILE"
 }
 
 # ------------------------------------------------------------------ LOCK
@@ -88,7 +104,27 @@ while read -r oldrev newrev refname; do
     continue
   fi
 
+  # Autoria: quem escreveu o código (%an/%ae), quem fez o merge/commit publicado
+  # (%cn — o "dono do merge") e o commit em si.
+  AUTHOR_NAME="$(git --git-dir="$BARE_REPO" log -1 --format='%an' "$newrev" 2>/dev/null)"
+  AUTHOR_EMAIL="$(git --git-dir="$BARE_REPO" log -1 --format='%ae' "$newrev" 2>/dev/null)"
+  COMMITTER_NAME="$(git --git-dir="$BARE_REPO" log -1 --format='%cn' "$newrev" 2>/dev/null)"
+  COMMIT_SUBJECT="$(git --git-dir="$BARE_REPO" log -1 --format='%s' "$newrev" 2>/dev/null)"
+  SHORT_SHA="$(git --git-dir="$BARE_REPO" log -1 --format='%h' "$newrev" 2>/dev/null)"
+
+  # Quem disparou o deploy: push option (git push -o deployer=...) ou usuário do SO.
+  DEPLOYER=""
+  if [[ "${GIT_PUSH_OPTION_COUNT:-0}" -gt 0 ]]; then
+    for ((i = 0; i < GIT_PUSH_OPTION_COUNT; i++)); do
+      opt="GIT_PUSH_OPTION_$i"
+      val="${!opt}"
+      [[ "$val" == deployer=* ]] && DEPLOYER="${val#deployer=}"
+    done
+  fi
+  [[ -z "$DEPLOYER" ]] && DEPLOYER="${USER:-${USERNAME:-desconhecido}}"
+
   progress 0 "Deploy iniciado: $branch_pushed ($oldrev -> $newrev)"
+  log "Autor: ${AUTHOR_NAME:-?} <${AUTHOR_EMAIL:-?}> · merge por: ${COMMITTER_NAME:-?} · deploy por: $DEPLOYER"
 
   TS="$(date '+%Y%m%d-%H%M%S')"
   BACKUP_FILE="$BACKUP_DIR/backup-$TS.tar.gz"
