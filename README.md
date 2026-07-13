@@ -117,6 +117,27 @@ o `.bat` já instala automaticamente se estiver faltando).
   **escolher qual restaurar**.
 - Funciona com perfis locais e remotos (SSH), igual ao CLI.
 
+### Empacotar a GUI como `.exe` (PyInstaller)
+
+Dá para gerar um executável único da GUI (não precisa de Python instalado na
+máquina de destino — só do Git for Windows, como qualquer deploy):
+
+```powershell
+.\gui\build-exe.ps1              # gera gui\dist\git-deploy-gui.exe (moderna)
+.\gui\build-exe.ps1 -Classic     # gera também a versão clássica
+```
+
+O empacotamento **não perde funcionalidade**:
+- os hooks (`bin/post-receive`, `bin/rollback.sh`) e os `templates/` ficam
+  **embutidos** no `.exe` (somente-leitura, lidos de dentro do binário);
+- os **perfis não ficam cravados**: `profiles/` é criado **ao lado do `.exe`**,
+  gravável e persistente entre execuções — e compatível com o CLI/`.exe` C#;
+- os **logs de deploy** (`deploy.log`, `deploy-history.log`, `last_deploy.status`)
+  continuam sendo gravados **no repositório bare** de cada destino, como sempre —
+  não dependem de onde o `.exe` está.
+
+Requer, na máquina que **compila**: `pip install pyinstaller customtkinter`.
+
 ### Interface clássica (Tkinter puro, sem dependências)
 
 Se preferir não instalar nada, há também uma versão só com a biblioteca padrão

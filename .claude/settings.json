@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import sys; sys.path.insert\\(0,'gui'\\); import core; print\\('core.is_git_repo:', core.is_git_repo\\(r'C:\\\\Users\\\\f81587\\\\Desktop\\\\Nova pasta \\(11\\)\\\\V2025'\\)\\)\")",
+      "PowerShell(Start-Process pythonw -ArgumentList \"$PWD\\\\gui\\\\git_deploy_gui.py\" -PassThru | Select-Object Id, ProcessName)",
+      "Bash(timeout 6 python git_deploy_gui.py)",
+      "Bash(python -c ' *)",
+      "Bash(cd \"/c/Users/f81587/Desktop/git-deploy\" && grep -nE \"_open_rollback|def _do_rollback|RollbackDialog|do_rollback|rollback\" gui/app.py | head -30)",
+      "Read(//c/Users/f81587/Desktop/git-deploy/**)",
+      "Bash(python -m py_compile gui/core.py gui/app.py)",
+      "PowerShell(Get-Process git-deploy-gui,python,pythonw -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1; & \"$PWD\\\\gui\\\\build-exe.ps1\" 2>&1 | Select-String -Pattern \"Build complete|PermissionError|Traceback\" | Select-Object -Last 5)",
+      "PowerShell($p = Start-Process \"$PWD\\\\gui\\\\dist\\\\git-deploy-gui.exe\" -PassThru; Start-Sleep 4; Get-Process git-deploy-gui -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Responding)",
+      "PowerShell($p = Start-Process \"$PWD\\\\gui\\\\dist\\\\git-deploy-gui.exe\" -PassThru; Start-Sleep 4; Get-Process git-deploy-gui -ErrorAction SilentlyContinue | Select-Object Id, Responding | Select-Object -First 1)",
+      "Bash(cp bin/post-receive __TRACKED_VAR__/hooks/post-receive)",
+      "Bash(grep -q ^NAME= __TRACKED_VAR__/deploy.conf)",
+      "Bash(sed -i '1iNAME=\"testev2025\"' __TRACKED_VAR__/deploy.conf)",
+      "PowerShell(Get-Process git-deploy-gui,python,pythonw -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1; & \"$PWD\\\\gui\\\\build-exe.ps1\" 2>&1 | Select-String -Pattern \"Build complete|PermissionError|Traceback\" | Select-Object -Last 4)",
+      "PowerShell(Start-Process \"$PWD\\\\gui\\\\dist\\\\git-deploy-gui.exe\"; Start-Sleep 4; Get-Process git-deploy-gui -ErrorAction SilentlyContinue | Select-Object Id, Responding | Select-Object -First 1)"
+    ]
+  }
+}

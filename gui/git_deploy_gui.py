@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -22,9 +23,26 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
+
+def _resource_base() -> Path:
+    """Base dos recursos somente-leitura (bin/). Congelado (PyInstaller) usa
+    sys._MEIPASS / pasta do executável; script normal usa a raiz do projeto."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return Path(__file__).resolve().parent.parent
+
+
+def _data_base() -> Path:
+    """Base dos dados graváveis (profiles/). Congelado usa a pasta do
+    executável (persiste entre execuções); script normal, a raiz do projeto."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
 SCRIPT_DIR = Path(__file__).resolve().parent
-BIN_DIR = SCRIPT_DIR.parent / "bin"
-PROFILES_DIR = SCRIPT_DIR.parent / "profiles"
+BIN_DIR = _resource_base() / "bin"
+PROFILES_DIR = _data_base() / "profiles"
 PROFILES_DIR.mkdir(parents=True, exist_ok=True)
 
 REMOTE_RE = re.compile(r"^[^@\s]+@[^:\s]+:.+$")
@@ -116,6 +134,17 @@ class Profile:
             (Profile(p) for p in PROFILES_DIR.glob("*.conf")),
             key=lambda p: p.name.lower(),
         )
+
+
+def is_git_repo(path: str) -> bool:
+    """Aceita tanto um repositório normal (com subpasta .git) quanto um
+    repositório bare (que é o próprio git-dir: contém HEAD, objects e refs)."""
+    if not path:
+        return False
+    p = Path(path)
+    if (p / ".git").exists():
+        return True
+    return (p / "HEAD").exists() and (p / "objects").is_dir() and (p / "refs").is_dir()
 
 
 def setup_bare_repo(profile: Profile, log=lambda *_: None) -> None:
@@ -550,7 +579,7 @@ class App(tk.Tk):
             messagebox.showwarning("Aviso", "Selecione um perfil primeiro.")
             return
         src = self.source_dir.get().strip()
-        if not src or not (Path(src) / ".git").exists():
+        if not src or not is_git_repo(src):
             messagebox.showerror("Erro", "Escolha uma pasta que seja um repositório git válido.")
             return
 

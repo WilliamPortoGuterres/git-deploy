@@ -1,0 +1,5 @@
+# Artefatos de build do PyInstaller (gerados por build-exe.ps1)
+build/
+dist/
+*.spec.bak
+__pycache__/

@@ -118,6 +118,11 @@ class ProfileEditor(ctk.CTkToplevel):
         self._field(wrap, "Nome do perfil", self.name_var,
                     disabled=self.editing, placeholder="ex: producao, staging")
 
+        self.software_var = ctk.StringVar(value=self.profile.software)
+        self._field(wrap, "Software / Projeto (aba de agrupamento)", self.software_var,
+                    placeholder="ex: siteA, portal-cliente, ERP",
+                    hint="Perfis do mesmo software aparecem juntos na mesma aba.")
+
         self.bare_var = ctk.StringVar(value=self.profile.bare_repo)
         self._field(wrap, "Repositório bare (destino do push)", self.bare_var,
                     placeholder="/srv/repos/app.git  ou  user@host:/srv/repos/app.git",
@@ -154,6 +159,12 @@ class ProfileEditor(ctk.CTkToplevel):
         self._field(wrap, "Subpasta a publicar (opcional)", self.publish_var,
                     placeholder="publish  ·  dist  ·  publish/wwwroot",
                     hint="Só o que o build gera. Vazio = publica a árvore inteira (ASPX/estático).")
+
+        self.preserve_var = ctk.StringVar(value=self.profile.preserve)
+        self._field(wrap, "Preservar no deploy (runtime, não versionado)", self.preserve_var,
+                    placeholder="uploads, App_Data, web.config",
+                    hint="Pastas/arquivos do site atual a manter entre deploys "
+                         "(uploads, banco local, config de produção). Separe por vírgula.")
 
         ctk.CTkLabel(wrap, text="Rollback em caso de falha",
                      font=(FONT, 13, "bold")).pack(anchor="w", pady=(14, 2))
@@ -252,6 +263,7 @@ class ProfileEditor(ctk.CTkToplevel):
 
         self.profile.path = target
         self.profile.name = name
+        self.profile.software = self.software_var.get().strip()
         self.profile.bare_repo = bare
         self.profile.work_tree = work
         self.profile.branch = self.branch_var.get().strip() or "main"
@@ -259,6 +271,7 @@ class ProfileEditor(ctk.CTkToplevel):
         self.profile.build_cmd = self.build_var.get().strip()
         self.profile.deploy_cmd = self.cmd_var.get().strip()
         self.profile.publish_dir = self.publish_var.get().strip()
+        self.profile.preserve = self.preserve_var.get().strip()
         self.profile.rollback_mode = self._seg_to_mode()
 
         self.save_btn.configure(state="disabled", text="Configurando…")
@@ -292,14 +305,19 @@ class RollbackDialog(ctk.CTkToplevel):
         super().__init__(master)
         self.profile = profile
         self.on_pick = on_pick
-        self.title(f"Rollback — {profile.name}")
-        self.geometry("520x520")
+        software = (getattr(profile, "software", "") or "").strip() or "Geral"
+        self.title(f"Rollback — {software} / {profile.name}")
+        self.geometry("520x540")
         self.configure(fg_color=BG)
         self.transient(master)
         self.after(50, self.grab_set)
 
         ctk.CTkLabel(self, text="Escolha um backup para restaurar",
                      font=(FONT, 20, "bold")).pack(anchor="w", padx=24, pady=(20, 2))
+        ctk.CTkLabel(self, text=f"📦 {software}    ·    perfil: {profile.name}    ·    "
+                                f"branch: {profile.branch}",
+                     font=(FONT, 12, "bold"), text_color=ACCENT,
+                     anchor="w").pack(anchor="w", padx=24, pady=(0, 2))
         ctk.CTkLabel(self, text="Do mais recente para o mais antigo. Um backup de segurança "
                                 "do estado atual é criado antes de restaurar.",
                      font=(FONT, 12), text_color=MUTED, justify="left",
@@ -332,10 +350,16 @@ class RollbackDialog(ctk.CTkToplevel):
         card = ctk.CTkFrame(self.list_frame, fg_color=CARD, corner_radius=8)
         card.pack(fill="x", pady=4)
         card.grid_columnconfigure(0, weight=1)
-        name = ctk.CTkLabel(card, text=info["name"], font=(FONT, 13, "bold"), anchor="w")
+        title_txt = info["name"]
+        if info.get("branch"):
+            title_txt += f'   🌿 {info["branch"]}'
+        name = ctk.CTkLabel(card, text=title_txt, font=(FONT, 13, "bold"), anchor="w")
         name.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
         meta = f'{info["mtime"]}   ·   {info["size"]}' if info["mtime"] else info["size"]
-        sub = ctk.CTkLabel(card, text=meta, font=(FONT, 11), text_color=MUTED, anchor="w")
+        if info.get("label"):
+            meta = f'{info["label"]}\n{meta}'
+        sub = ctk.CTkLabel(card, text=meta, font=(FONT, 11), text_color=MUTED,
+                           anchor="w", justify="left")
         sub.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
 
         def pick(_e=None, c=card, n=info["name"]):
@@ -352,14 +376,77 @@ class RollbackDialog(ctk.CTkToplevel):
     def _confirm(self):
         if not self.selected:
             return
-        if not messagebox.askyesno(
+        software = (getattr(self.profile, "software", "") or "").strip() or "Geral"
+        if core.backup_is_incremental(self.profile, self.selected):
+            if not self._confirm_incremental(software):
+                return
+        elif not messagebox.askyesno(
                 "Confirmar rollback",
+                f"Projeto: {software}  ·  perfil: {self.profile.name}\n\n"
                 f"Restaurar '{self.selected}'?\n\nIsso sobrescreve o diretório de deploy:\n"
                 f"{self.profile.work_tree}", parent=self):
             return
         name = self.selected
         self.destroy()
         self.on_pick(name)
+
+    def _confirm_incremental(self, software: str) -> bool:
+        """Diálogo de confirmação para backup INCREMENTAL: avisa que é parcial e
+        oferece um botão que lista os arquivos afetados. Retorna True se confirmado."""
+        files = core.backup_affected_files(self.profile, self.selected)
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Confirmar rollback (incremental)")
+        dlg.geometry("560x420")
+        dlg.configure(fg_color=BG)
+        dlg.transient(self)
+        dlg.after(50, dlg.grab_set)
+        result = {"ok": False}
+
+        ctk.CTkLabel(dlg, text="Rollback de backup INCREMENTAL",
+                     font=(FONT, 18, "bold")).pack(anchor="w", padx=22, pady=(18, 0))
+        ctk.CTkLabel(dlg, text=f"📦 {software}  ·  perfil: {self.profile.name}",
+                     font=(FONT, 12, "bold"), text_color=ACCENT).pack(anchor="w", padx=22)
+        ctk.CTkLabel(dlg, text=(f"⚠ Backup de segurança PARCIAL: só os {len(files)} arquivo(s) "
+                                "afetados serão salvos e restaurados. O resto do site fica intacto."),
+                     font=(FONT, 12), text_color=WARN, wraplength=510,
+                     justify="left").pack(anchor="w", padx=22, pady=(10, 6))
+
+        list_frame = ctk.CTkScrollableFrame(dlg, fg_color=CARD, height=170)
+        shown = {"v": False}
+
+        def toggle():
+            if shown["v"]:
+                list_frame.pack_forget()
+                btn_list.configure(text=f"📄 Ver arquivos afetados ({len(files)})")
+            else:
+                list_frame.pack(fill="both", expand=True, padx=22, pady=(0, 6))
+                btn_list.configure(text="Ocultar arquivos")
+            shown["v"] = not shown["v"]
+
+        btn_list = ctk.CTkButton(dlg, text=f"📄 Ver arquivos afetados ({len(files)})",
+                                 fg_color=CARD_SEL, hover_color="#374151", command=toggle)
+        btn_list.pack(anchor="w", padx=22, pady=(0, 6))
+        for f in files[:2000]:
+            ctk.CTkLabel(list_frame, text=f, font=("Consolas", 11),
+                         anchor="w", justify="left").pack(anchor="w", fill="x", padx=6)
+        if len(files) > 2000:
+            ctk.CTkLabel(list_frame, text=f"… e mais {len(files) - 2000}",
+                         font=("Consolas", 11), text_color=MUTED).pack(anchor="w", padx=6)
+
+        bar = ctk.CTkFrame(dlg, fg_color="transparent")
+        bar.pack(fill="x", padx=22, pady=(4, 16), side="bottom")
+
+        def ok():
+            result["ok"] = True
+            dlg.destroy()
+
+        ctk.CTkButton(bar, text="Restaurar", height=40, font=(FONT, 14, "bold"),
+                      fg_color=ACCENT, hover_color=ACCENT_HOVER, command=ok).pack(side="right")
+        ctk.CTkButton(bar, text="Cancelar", height=40, fg_color="transparent",
+                      border_width=1, border_color=MUTED, text_color=MUTED,
+                      hover_color=CARD, command=dlg.destroy).pack(side="right", padx=(0, 10))
+        self.wait_window(dlg)
+        return result["ok"]
 
 
 class TemplateDialog(ctk.CTkToplevel):
@@ -411,6 +498,205 @@ class TemplateDialog(ctk.CTkToplevel):
             w.bind("<Button-1>", pick)
 
 
+class AuditDialog(ctk.CTkToplevel):
+    """Auditoria: histórico de deploys/rollbacks de todos os projetos, paginado,
+    com filtros por data, projeto e responsável."""
+    PAGE = 20
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("Auditoria — histórico de deploys e rollbacks")
+        self.geometry("980x640")
+        self.configure(fg_color=BG)
+        self.transient(master)
+        self.after(50, self.grab_set)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        self.records = core.read_audit()
+        self.filtered = self.records
+        self.page = 0
+        projects = sorted({r.get("project", "Geral") for r in self.records}, key=str.lower)
+
+        ctk.CTkLabel(self, text="🧾 Auditoria", font=(FONT, 22, "bold")).grid(
+            row=0, column=0, sticky="w", padx=22, pady=(18, 2))
+
+        # filtros
+        f = ctk.CTkFrame(self, fg_color=CARD, corner_radius=12)
+        f.grid(row=1, column=0, sticky="ew", padx=22, pady=(6, 8))
+        for i in range(8):
+            f.grid_columnconfigure(i, weight=1 if i in (1, 3) else 0)
+
+        ctk.CTkLabel(f, text="Projeto", font=(FONT, 12, "bold")).grid(row=0, column=0, padx=(14, 6), pady=12, sticky="w")
+        self.proj_var = ctk.StringVar(value="Todos")
+        ctk.CTkOptionMenu(f, variable=self.proj_var, values=["Todos"] + projects,
+                          width=150, fg_color=CARD_SEL, button_color=CARD_SEL,
+                          button_hover_color="#374151").grid(row=0, column=1, padx=6, pady=12, sticky="w")
+
+        ctk.CTkLabel(f, text="Responsável", font=(FONT, 12, "bold")).grid(row=0, column=2, padx=(14, 6), sticky="w")
+        self.resp_var = ctk.StringVar(value="")
+        ctk.CTkEntry(f, textvariable=self.resp_var, width=150,
+                     placeholder_text="nome (autor/deployer)").grid(row=0, column=3, padx=6, sticky="w")
+
+        ctk.CTkLabel(f, text="De", font=(FONT, 12, "bold")).grid(row=0, column=4, padx=(14, 6), sticky="w")
+        self.from_var = ctk.StringVar(value="")
+        ctk.CTkEntry(f, textvariable=self.from_var, width=110,
+                     placeholder_text="aaaa-mm-dd").grid(row=0, column=5, padx=6, sticky="w")
+        ctk.CTkLabel(f, text="Até", font=(FONT, 12, "bold")).grid(row=0, column=6, padx=(10, 6), sticky="w")
+        self.to_var = ctk.StringVar(value="")
+        ctk.CTkEntry(f, textvariable=self.to_var, width=110,
+                     placeholder_text="aaaa-mm-dd").grid(row=0, column=7, padx=6, sticky="w")
+
+        # exemplo de formato de data (visível)
+        import datetime as _dt
+        hoje = _dt.date.today().strftime("%Y-%m-%d")
+        ctk.CTkLabel(f, text=f"Datas no formato aaaa-mm-dd — ex.: {hoje}",
+                     font=(FONT, 11), text_color=MUTED).grid(
+            row=1, column=4, columnspan=4, sticky="w", padx=14, pady=(0, 4))
+
+        btns = ctk.CTkFrame(f, fg_color="transparent")
+        btns.grid(row=2, column=0, columnspan=8, sticky="w", padx=14, pady=(2, 12))
+        ctk.CTkButton(btns, text="Filtrar", width=100, fg_color=ACCENT,
+                      hover_color=ACCENT_HOVER, command=self._apply).pack(side="left")
+        ctk.CTkButton(btns, text="Hoje", width=70, fg_color=CARD_SEL, hover_color="#374151",
+                      command=lambda: self._quick_range(0)).pack(side="left", padx=(10, 0))
+        ctk.CTkButton(btns, text="7 dias", width=70, fg_color=CARD_SEL, hover_color="#374151",
+                      command=lambda: self._quick_range(7)).pack(side="left", padx=(6, 0))
+        ctk.CTkButton(btns, text="30 dias", width=70, fg_color=CARD_SEL, hover_color="#374151",
+                      command=lambda: self._quick_range(30)).pack(side="left", padx=(6, 0))
+        ctk.CTkButton(btns, text="Limpar", width=90, fg_color="transparent", border_width=1,
+                      border_color=MUTED, text_color=MUTED, hover_color=CARD,
+                      command=self._clear).pack(side="left", padx=(10, 0))
+        self.count_lbl = ctk.CTkLabel(btns, text="", font=(FONT, 12), text_color=MUTED)
+        self.count_lbl.pack(side="left", padx=16)
+
+        # lista
+        self.list_frame = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.list_frame.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 6))
+
+        # paginação
+        pager = ctk.CTkFrame(self, fg_color="transparent")
+        pager.grid(row=3, column=0, sticky="ew", padx=22, pady=(0, 14))
+        self.prev_btn = ctk.CTkButton(pager, text="‹ Anterior", width=110, fg_color=CARD_SEL,
+                                      hover_color="#374151", command=self._prev)
+        self.prev_btn.pack(side="left")
+        self.page_lbl = ctk.CTkLabel(pager, text="", font=(FONT, 12, "bold"))
+        self.page_lbl.pack(side="left", padx=14)
+        self.next_btn = ctk.CTkButton(pager, text="Próxima ›", width=110, fg_color=CARD_SEL,
+                                      hover_color="#374151", command=self._next)
+        self.next_btn.pack(side="left")
+
+        self._apply()
+
+    def _clear(self):
+        self.proj_var.set("Todos"); self.resp_var.set(""); self.from_var.set(""); self.to_var.set("")
+        self._apply()
+
+    def _quick_range(self, days: int):
+        import datetime as _dt
+        hoje = _dt.date.today()
+        self.from_var.set((hoje - _dt.timedelta(days=days)).strftime("%Y-%m-%d"))
+        self.to_var.set(hoje.strftime("%Y-%m-%d"))
+        self._apply()
+
+    def _apply(self):
+        proj = self.proj_var.get()
+        resp = self.resp_var.get().strip().lower()
+        d_from = self.from_var.get().strip()
+        d_to = self.to_var.get().strip()
+
+        def keep(r):
+            if proj != "Todos" and r.get("project") != proj:
+                return False
+            if resp and resp not in (r.get("deployer", "") + " " + r.get("author", "")).lower():
+                return False
+            day = r.get("dt", "")[:10]
+            if d_from and day < d_from:
+                return False
+            if d_to and day > d_to:
+                return False
+            return True
+
+        self.filtered = [r for r in self.records if keep(r)]
+        self.page = 0
+        self.count_lbl.configure(text=f"{len(self.filtered)} registro(s)")
+        self._render()
+
+    def _prev(self):
+        if self.page > 0:
+            self.page -= 1
+            self._render()
+
+    def _next(self):
+        if (self.page + 1) * self.PAGE < len(self.filtered):
+            self.page += 1
+            self._render()
+
+    def _render(self):
+        for w in self.list_frame.winfo_children():
+            w.destroy()
+        total = len(self.filtered)
+        pages = max(1, (total + self.PAGE - 1) // self.PAGE)
+        start = self.page * self.PAGE
+        for r in self.filtered[start:start + self.PAGE]:
+            self._row(r)
+        if total == 0:
+            ctk.CTkLabel(self.list_frame, text="Nenhum registro para os filtros.",
+                         font=(FONT, 13), text_color=MUTED).pack(pady=30)
+        self.page_lbl.configure(text=f"Página {self.page + 1} de {pages}")
+        self.prev_btn.configure(state="normal" if self.page > 0 else "disabled")
+        self.next_btn.configure(state="normal" if (self.page + 1) < pages else "disabled")
+
+    def _row(self, r):
+        card = ctk.CTkFrame(self.list_frame, fg_color=CARD, corner_radius=8)
+        card.pack(fill="x", pady=3)
+        card.grid_columnconfigure(0, weight=1)
+        action = r.get("action", "deploy")
+        is_rb = action == "rollback"
+        ok = r.get("status", "ok") == "ok"
+        icon = "↩" if is_rb else "⬆"
+        mode = r.get("mode", "")
+        head = (f"{r.get('dt','').replace('T',' ')}   ·   "
+                f"{r.get('project','')} / {r.get('profile','')}   ·   "
+                f"{icon} {action}" + (f" ({mode})" if mode else "")
+                + (f"   ·   {'SUCESSO' if ok else 'FALHA'}"))
+        ctk.CTkLabel(card, text=head, font=(FONT, 13, "bold"), anchor="w",
+                     text_color=OK if ok else DANGER).grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+
+        row = 1
+
+        def line(txt, color=MUTED, small=True):
+            nonlocal row
+            ctk.CTkLabel(card, text=txt, font=(FONT, 11 if small else 12),
+                         text_color=color, anchor="w", justify="left",
+                         wraplength=900).grid(row=row, column=0, sticky="ew", padx=12, pady=(0, 1))
+            row += 1
+
+        if is_rb:
+            line(f"↩ restaurou backup: {r.get('restored','?')}"
+                 + (f"  ({mode})" if mode else ""))
+            line(f"👤 executado por: {r.get('deployer','?')}")
+        else:
+            info = (f"🌿 branch {r.get('branch','?')}"
+                    + (f"  ·  commit {r.get('commit')}" if r.get("commit") else "")
+                    + (f"  ·  {r.get('changed')} arquivo(s)" if r.get("changed") else ""))
+            line(info)
+            line(f"👤 deploy por: {r.get('deployer','?')}   ·   "
+                 f"autor: {r.get('author','?')}   ·   "
+                 f"merge por: {r.get('merged_by','?')}")
+            subj = r.get("subject", "")
+            if subj:
+                line(f"💬 motivo: {subj}", color="#c9d4e3")
+
+        # onde foi publicado (rastreabilidade)
+        if r.get("target"):
+            line(f"📂 destino: {r.get('target')}")
+        if r.get("bare"):
+            line(f"📦 repositório: {r.get('bare')}")
+        # espaço final
+        ctk.CTkLabel(card, text="", height=2).grid(row=row, column=0)
+
+
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -421,6 +707,7 @@ class App(ctk.CTk):
 
         self.current: core.Profile | None = None
         self.cards: dict[str, ProfileCard] = {}
+        self.software_filter = "Todos"
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -449,7 +736,7 @@ class App(ctk.CTk):
         side = ctk.CTkFrame(self, width=290, corner_radius=0, fg_color="#0f1319")
         side.grid(row=0, column=0, sticky="nsw")
         side.grid_propagate(False)
-        side.grid_rowconfigure(2, weight=1)
+        side.grid_rowconfigure(3, weight=1)
 
         header = ctk.CTkFrame(side, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", padx=20, pady=(22, 4))
@@ -467,12 +754,24 @@ class App(ctk.CTk):
                       fg_color=CARD_SEL, hover_color="#374151",
                       command=self._new_from_template).grid(row=0, column=1, padx=(8, 0))
 
+        # barra de abas por software (grade que quebra em 2 colunas — sem rolagem
+        # horizontal, que no CTk sobrepõe cliques nos itens do meio)
+        self.tabs_frame = ctk.CTkFrame(side, fg_color="transparent")
+        self.tabs_frame.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 2))
+        self.tabs_frame.grid_columnconfigure((0, 1), weight=1)
+        self.tab_btns = {}
+
         self.cards_frame = ctk.CTkScrollableFrame(side, fg_color="transparent",
                                                   label_text="")
-        self.cards_frame.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 10))
+        self.cards_frame.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 6))
+
+        ctk.CTkButton(side, text="🧾  Auditoria", height=38, font=(FONT, 13, "bold"),
+                      fg_color=CARD_SEL, hover_color="#374151",
+                      command=self._open_audit).grid(row=4, column=0, sticky="ew",
+                                                     padx=12, pady=(0, 6))
 
         ctk.CTkLabel(side, text="Compatível com o CLI e o .exe",
-                     font=(FONT, 10), text_color=MUTED).grid(row=3, column=0, pady=(0, 12))
+                     font=(FONT, 10), text_color=MUTED).grid(row=5, column=0, pady=(0, 12))
 
     # ------------------------------------------------ main
     def _build_main(self):
@@ -512,20 +811,21 @@ class App(ctk.CTk):
         deploy.grid(row=1, column=0, sticky="ew", pady=(16, 0))
         deploy.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(deploy, text="Pasta do seu projeto (onde você edita o código)",
+        ctk.CTkLabel(deploy, text="Branch a publicar (lida direto do repositório)",
                      font=(FONT, 13, "bold")).grid(row=0, column=0, sticky="w",
                                                    padx=20, pady=(16, 2))
         src_row = ctk.CTkFrame(deploy, fg_color="transparent")
         src_row.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 4))
         src_row.grid_columnconfigure(0, weight=1)
-        self.source_var = ctk.StringVar(value="")
-        ctk.CTkEntry(src_row, textvariable=self.source_var, height=38,
-                     font=(FONT, 13),
-                     placeholder_text="clique em Procurar… e escolha sua pasta com .git"
-                     ).grid(row=0, column=0, sticky="ew")
-        ctk.CTkButton(src_row, text="Procurar…", width=100, height=38,
+        self.branch_var = ctk.StringVar(value="")
+        self.branch_menu = ctk.CTkOptionMenu(
+            src_row, variable=self.branch_var, values=["(selecione um perfil)"],
+            height=38, font=(FONT, 13), fg_color=CARD_SEL,
+            button_color=CARD_SEL, button_hover_color="#374151")
+        self.branch_menu.grid(row=0, column=0, sticky="ew")
+        ctk.CTkButton(src_row, text="↻ Atualizar", width=100, height=38,
                       fg_color=CARD_SEL, hover_color="#374151",
-                      command=self._browse_source).grid(row=0, column=1, padx=(8, 0))
+                      command=self._reload_branches).grid(row=0, column=1, padx=(8, 0))
 
         btn_row = ctk.CTkFrame(deploy, fg_color="transparent")
         btn_row.grid(row=2, column=0, sticky="ew", padx=20, pady=(6, 4))
@@ -543,13 +843,20 @@ class App(ctk.CTk):
         self.status_chip = ctk.CTkLabel(btn_row, text="", font=(FONT, 13, "bold"))
         self.status_chip.pack(side="left", padx=16)
 
+        self.incremental_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(deploy, variable=self.incremental_var,
+                        text="Deploy incremental (só arquivos alterados desde o último deploy)",
+                        font=(FONT, 12), checkbox_width=20, checkbox_height=20,
+                        fg_color=ACCENT, hover_color=ACCENT_HOVER).grid(
+            row=3, column=0, sticky="w", padx=20, pady=(2, 2))
+
         self.progress = ctk.CTkProgressBar(deploy, height=14, corner_radius=7,
                                            progress_color=ACCENT)
-        self.progress.grid(row=3, column=0, sticky="ew", padx=20, pady=(6, 4))
+        self.progress.grid(row=4, column=0, sticky="ew", padx=20, pady=(6, 4))
         self.progress.set(0)
         self.progress_lbl = ctk.CTkLabel(deploy, text="", font=(FONT, 11),
                                          text_color=MUTED, anchor="w")
-        self.progress_lbl.grid(row=4, column=0, sticky="w", padx=20, pady=(0, 14))
+        self.progress_lbl.grid(row=5, column=0, sticky="w", padx=20, pady=(0, 14))
 
         # console de log
         ctk.CTkLabel(main, text="Log", font=(FONT, 14, "bold")).grid(
@@ -561,15 +868,53 @@ class App(ctk.CTk):
         self.log.configure(state="disabled")
 
     # ------------------------------------------------ perfis
+    @staticmethod
+    def _software_of(profile: core.Profile) -> str:
+        return (getattr(profile, "software", "") or "").strip() or "Geral"
+
+    def _build_tabs(self, softwares: list[str]):
+        for b in self.tab_btns.values():
+            b.destroy()
+        self.tab_btns.clear()
+        for i, sw in enumerate(["Todos"] + softwares):
+            active = (sw == self.software_filter)
+            btn = ctk.CTkButton(
+                self.tabs_frame, text=sw, height=30,
+                font=(FONT, 12, "bold" if active else "normal"),
+                fg_color=ACCENT if active else CARD_SEL,
+                hover_color=ACCENT_HOVER if active else "#374151",
+                text_color="#ffffff" if active else MUTED,
+                command=lambda s=sw: self._set_filter(s))
+            btn.grid(row=i // 2, column=i % 2, sticky="ew", padx=3, pady=3)
+            self.tab_btns[sw] = btn
+
+    def _set_filter(self, software: str):
+        self.software_filter = software
+        keep = self.current.name if self.current else None
+        self.refresh_profiles(select_name=keep)
+
     def refresh_profiles(self, select_name: str | None = None):
         for c in self.cards.values():
             c.destroy()
         self.cards.clear()
 
         profiles = core.Profile.list_all()
+        softwares = sorted({self._software_of(p) for p in profiles}, key=str.lower)
+        # se vamos selecionar um perfil específico, garante que a aba ativa o mostra
+        if select_name:
+            target = next((p for p in profiles if p.name == select_name), None)
+            if target is not None and self.software_filter not in ("Todos", self._software_of(target)):
+                self.software_filter = self._software_of(target)
+        if self.software_filter != "Todos" and self.software_filter not in softwares:
+            self.software_filter = "Todos"
+        self._build_tabs(softwares)
+
+        if self.software_filter != "Todos":
+            profiles = [p for p in profiles if self._software_of(p) == self.software_filter]
+
         if not profiles:
             empty = ctk.CTkLabel(self.cards_frame,
-                                 text="Nenhum perfil ainda.\nClique em “+ Novo perfil”.",
+                                 text="Nenhum perfil aqui.\nClique em “+ Novo perfil”.",
                                  font=(FONT, 12), text_color=MUTED, justify="center")
             empty.pack(pady=30)
             self.cards["__empty__"] = empty
@@ -602,8 +947,8 @@ class App(ctk.CTk):
             detail += f"\n⚙  pós-deploy: {profile.deploy_cmd}"
         self.detail_lbl.configure(text=detail)
 
-        # reflete a origem (pasta de trabalho) guardada no perfil (ou limpa)
-        self.source_var.set(getattr(profile, "source_dir", "") or "")
+        # carrega as branches do bare e pré-seleciona a branch do perfil
+        self._reload_branches()
 
         for b in (self.edit_btn, self.del_btn, self.deploy_btn, self.rollback_btn):
             b.configure(state="normal")
@@ -654,10 +999,29 @@ class App(ctk.CTk):
         self.refresh_profiles()
 
     # ------------------------------------------------ deploy
-    def _browse_source(self):
-        d = filedialog.askdirectory(title="Repositório git a publicar")
-        if d:
-            self.source_var.set(d)
+    def _reload_branches(self):
+        """Lê as branches do bare do perfil atual e popula o seletor,
+        pré-selecionando a branch salva no perfil."""
+        if not self.current:
+            return
+
+        def worker():
+            try:
+                branches = core.list_bare_branches(self.current)
+            except Exception:  # noqa: BLE001
+                branches = []
+            self.after(0, lambda: self._set_branches(branches))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _set_branches(self, branches):
+        if not branches:
+            self.branch_menu.configure(values=["(nenhuma branch encontrada)"])
+            self.branch_var.set("(nenhuma branch encontrada)")
+            return
+        self.branch_menu.configure(values=branches)
+        preferred = getattr(self.current, "branch", "") or ""
+        self.branch_var.set(preferred if preferred in branches else branches[0])
 
     def _log(self, text: str):
         self.log.configure(state="normal")
@@ -673,20 +1037,28 @@ class App(ctk.CTk):
     def _start_deploy(self):
         if not self.current:
             return
-        src = self.source_var.get().strip()
-        if not core.is_git_repo(src):
-            messagebox.showerror("Origem inválida",
-                                 "Escolha uma pasta que seja um repositório git válido "
-                                 "(que contenha .git).")
+        branch = self.branch_var.get().strip()
+        if not branch or branch.startswith("("):
+            messagebox.showerror("Branch inválida",
+                                 "Selecione uma branch existente no repositório para publicar.")
             return
 
-        # guarda a origem no perfil para lembrar da próxima vez
-        if getattr(self.current, "source_dir", "") != src:
-            self.current.source_dir = src
-            try:
-                self.current.save()
-            except Exception:
-                pass
+        incremental = self.incremental_var.get()
+        has_build = bool(self.current.build_cmd or self.current.publish_dir)
+        if incremental and has_build:
+            modo = ("incremental pedido, mas este perfil tem build/subpasta de "
+                    "publicação → será feito deploy COMPLETO (correto para projetos "
+                    "compilados)")
+        elif incremental:
+            modo = "incremental (só arquivos alterados desde o último deploy)"
+        else:
+            modo = "completo (toda a branch)"
+        if not messagebox.askyesno(
+                "Confirmar deploy",
+                f"Publicar a branch '{branch}' em:\n{self.current.work_tree}\n\n"
+                f"Modo: {modo}\n\n"
+                "O conteúdo atual será salvo em backup antes da troca."):
+            return
 
         self._clear_log()
         self.progress.set(0)
@@ -695,7 +1067,7 @@ class App(ctk.CTk):
         self.deploy_btn.configure(state="disabled", text="Publicando…")
 
         q: queue.Queue = queue.Queue()
-        core.DeployWorker(src, self.current, q).start()
+        core.DeployNowWorker(self.current, branch, q, incremental=incremental).start()
         self.after(80, self._poll, q, self.current)
 
     def _poll(self, q: queue.Queue, profile: core.Profile):
@@ -726,6 +1098,21 @@ class App(ctk.CTk):
 
     def _on_done(self, profile: core.Profile, status: dict):
         self.deploy_btn.configure(state="normal", text="⬆  Fazer deploy")
+
+        # Status vazio = o deploy nem chegou a rodar (bare/hook ausente, caminho
+        # errado, branch inexistente). NÃO é "primeiro deploy".
+        if not status or not status.get("STATUS"):
+            self.progress.set(0)
+            self.progress_lbl.configure(text="")
+            self.status_chip.configure(text="✘ não executou", text_color=DANGER)
+            self._log("✘ O deploy não foi executado (nenhum status retornado).")
+            messagebox.showerror(
+                "Deploy não executado",
+                "Não foi possível confirmar o deploy — o repositório ou o hook de "
+                "deploy não foi encontrado.\n\nVerifique se o repositório bare do perfil "
+                f"existe e está configurado:\n{profile.bare_repo}\n\n"
+                "Dica: abra 'Editar' e salve o perfil para (re)instalar os hooks.")
+            return
 
         author = status.get("AUTHOR")
         deployer = status.get("DEPLOYER")
@@ -786,6 +1173,10 @@ class App(ctk.CTk):
             self._log(f"Modo manual — backup disponível: {backup_name}. "
                       "Use o botão Rollback para restaurar.")
 
+    # ------------------------------------------------ auditoria
+    def _open_audit(self):
+        AuditDialog(self)
+
     # ------------------------------------------------ rollback
     def _open_rollback(self):
         if self.current:
@@ -795,17 +1186,27 @@ class App(ctk.CTk):
     def _run_rollback(self, profile: core.Profile, backup_name: str):
         self._log(f"↩ Restaurando {backup_name} …")
         self.status_chip.configure(text="↩ revertendo", text_color=WARN)
+        self.progress.set(0)
+        self.progress_lbl.configure(text="Iniciando…")
+        self.rollback_btn.configure(state="disabled")
+
+        def on_progress(pct):
+            self.after(0, lambda: (self.progress.set(pct / 100),
+                                   self.progress_lbl.configure(text=f"{pct}%")))
 
         def worker():
             try:
                 core.do_rollback(profile, backup_name,
-                                 log=lambda m: self.after(0, lambda: self._log(m)))
-                self.after(0, lambda: (self.status_chip.configure(text="✔ revertido",
+                                 log=lambda m: self.after(0, lambda: self._log(m)),
+                                 progress=on_progress)
+                self.after(0, lambda: (self.rollback_btn.configure(state="normal"),
+                                       self.status_chip.configure(text="✔ revertido",
                                                                   text_color=OK),
                                        messagebox.showinfo("Rollback",
                                                            "Rollback concluído com sucesso.")))
             except Exception as ex:  # noqa: BLE001
-                self.after(0, lambda: (self.status_chip.configure(text="✘ erro",
+                self.after(0, lambda: (self.rollback_btn.configure(state="normal"),
+                                       self.status_chip.configure(text="✘ erro",
                                                                   text_color=DANGER),
                                        messagebox.showerror("Erro no rollback", str(ex))))
 

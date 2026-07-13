@@ -33,6 +33,7 @@ KEEP="${KEEP:-10}"
 BUILD_CMD="${BUILD_CMD:-}"
 DEPLOY_CMD="${DEPLOY_CMD:-}"
 PUBLISH_DIR="${PUBLISH_DIR:-}"           # subpasta gerada pelo build a publicar (ex: publish, dist). Vazio = árvore inteira.
+PRESERVE="${PRESERVE:-}"                 # pastas/arquivos de runtime a manter do site atual (ex: uploads, App_Data, web.config)
 ROLLBACK_MODE="${ROLLBACK_MODE:-auto}"   # auto | ask | manual
 BACKUP_DIR="$BARE_REPO/backups"
 LOG_FILE="$BARE_REPO/deploy.log"
@@ -73,7 +74,7 @@ EOF
 
 append_history() {
   # append_history <ok|failed> — uma linha por deploy no histórico de auditoria.
-  echo "$(date '+%Y-%m-%dT%H:%M:%S') | STATUS=$1 | branch=$BRANCH" \
+  echo "$(date '+%Y-%m-%dT%H:%M:%S') | ACTION=deploy | mode=completo | STATUS=$1 | branch=$BRANCH" \
        "| commit=${SHORT_SHA:-?} | author=${AUTHOR_NAME:-?} <${AUTHOR_EMAIL:-?}>" \
        "| merged_by=${COMMITTER_NAME:-?} | deployer=${DEPLOYER:-?}" \
        "| subject=${COMMIT_SUBJECT:-}" >> "$HISTORY_FILE"
@@ -92,7 +93,8 @@ cleanup() { rm -rf "$LOCK_DIR" 2>/dev/null || true; }
 trap cleanup EXIT
 
 while read -r oldrev newrev refname; do
-  branch_pushed="${refname##*/}"
+  # remove só o prefixo refs/heads/ — preserva barras em nomes como "feat/teste"
+  branch_pushed="${refname#refs/heads/}"
 
   if [[ "$branch_pushed" != "$BRANCH" ]]; then
     log "Ignorando push em '$branch_pushed' (monitorando apenas '$BRANCH')"
@@ -185,6 +187,15 @@ while read -r oldrev newrev refname; do
       exit 1
     fi
     BACKUP_MADE="$BACKUP_FILE"
+    # metadados do backup: identifica perfil/branch/commit que este backup precede.
+    cat > "${BACKUP_FILE%.tar.gz}.meta" <<META
+PROFILE=${NAME:-}
+BRANCH=$BRANCH
+COMMIT=${SHORT_SHA:-}
+DEPLOYER=$DEPLOYER
+CREATED=$(date '+%Y-%m-%dT%H:%M:%S')
+LABEL=estado antes de publicar '$BRANCH' (${SHORT_SHA:-?})
+META
   else
     progress 60 "Sem produção anterior (primeiro deploy), backup não necessário."
   fi
@@ -208,6 +219,23 @@ while read -r oldrev newrev refname; do
   fi
   # remove restos do staging (código-fonte) quando publicamos só uma subpasta
   rm -rf "$STAGING"
+
+  # 4.5) Preserva dados de runtime (uploads, App_Data, web.config...) do site
+  # anterior, que não estão no git e seriam perdidos pelo checkout limpo.
+  if [[ -n "$PRESERVE" && -d "$OLD_DIR" ]]; then
+    progress 80 "Preservando dados de runtime: $PRESERVE"
+    IFS=', ' read -ra _preserve_items <<< "$PRESERVE"
+    for item in "${_preserve_items[@]}"; do
+      item="${item#/}"; item="${item%/}"
+      [[ -z "$item" ]] && continue
+      if [[ -e "$OLD_DIR/$item" ]]; then
+        mkdir -p "$(dirname "$WORK_TREE/$item")"
+        rm -rf "${WORK_TREE:?}/$item"
+        cp -a "$OLD_DIR/$item" "$WORK_TREE/$item" && log "Preservado do site atual: $item" \
+          || log "AVISO: falha ao preservar '$item'."
+      fi
+    done
+  fi
 
   # 5) DEPLOY_CMD (restart/migração) no work-tree novo
   deploy_failed=0
@@ -242,6 +270,8 @@ while read -r oldrev newrev refname; do
 
   # 6) Sucesso
   rm -rf "$OLD_DIR"
+  # registra o commit publicado (base para o deploy incremental "desde o último deploy")
+  echo "$newrev" > "$BARE_REPO/deployed.rev"
   progress 100 "Deploy de $branch_pushed concluído com sucesso."
   write_status "ok" "$BACKUP_MADE" "no" "yes"
 
